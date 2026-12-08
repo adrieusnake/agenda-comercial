@@ -1,0 +1,14 @@
+{
+  "name": "Agenda Comercial",
+  "short_name": "Agenda",
+  "description": "Agendas privadas para serviços e empresas.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#14213d",
+  "theme_color": "#14213d",
+  "lang": "pt-BR",
+  "icons": [
+    {"src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable"}
+  ]
+}
