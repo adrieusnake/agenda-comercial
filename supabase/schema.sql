@@ -38,6 +38,15 @@ create table if not exists public.membros (
   primary key (agenda_id, email)
 );
 create index if not exists membros_user on public.membros(user_id);
+-- Convites de equipe por link (não dependem de e-mail confirmado).
+alter table public.membros add column if not exists token text unique;
+alter table public.membros add column if not exists para text;
+-- Convites antigos (feitos por e-mail) viram convites por link.
+update public.membros set para = coalesce(para, email),
+  token = replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', '')
+  where status = 'pendente' and token is null;
+update public.membros set email = 'convite:' || token
+  where status = 'pendente' and email not like 'convite:%';
 
 create table if not exists public.horarios (
   id uuid primary key default gen_random_uuid(),
@@ -66,11 +75,6 @@ $$;
 create or replace function public.e_equipe(a uuid) returns boolean
 language sql stable security definer set search_path = public as $$
   select coalesce(public.papel_em(a) in ('dono','equipe'), false)
-$$;
-
-create or replace function public.convidado(a uuid) returns boolean
-language sql stable security definer set search_path = public as $$
-  select exists (select 1 from membros where agenda_id = a and email = public.meu_email() and status = 'pendente')
 $$;
 
 -- Pode ver o perfil p? (o próprio, ou de alguém que está numa agenda onde sou equipe)
@@ -110,16 +114,38 @@ create trigger ao_criar_agenda after insert on public.agendas
   for each row execute function public.nova_agenda();
 
 -- Convites e entrada por código.
-create or replace function public.aceitar_convite(a uuid) returns void
-language sql security definer set search_path = public as $$
-  update membros set status = 'ativo', user_id = auth.uid()
-  where agenda_id = a and email = public.meu_email() and status = 'pendente'
+-- O dono cria o convite com um token secreto e manda o link (WhatsApp, e-mail...).
+-- Quem abrir o link logado vira membro. Assim o e-mail não precisa ser confirmado.
+drop policy if exists agendas_ver on public.agendas;
+drop policy if exists membros_ver on public.membros;
+drop function if exists public.aceitar_convite(uuid);
+drop function if exists public.recusar_convite(uuid);
+drop function if exists public.convidado(uuid);
+
+create or replace function public.ver_convite(t text)
+returns table (agenda_id uuid, nome text, servico text, papel text)
+language sql stable security definer set search_path = public as $$
+  select a.id, a.nome, a.servico, m.papel from membros m join agendas a on a.id = m.agenda_id
+  where m.token = t and m.status = 'pendente' and auth.uid() is not null
 $$;
 
-create or replace function public.recusar_convite(a uuid) returns void
-language sql security definer set search_path = public as $$
-  delete from membros where agenda_id = a and email = public.meu_email() and status = 'pendente'
-$$;
+create or replace function public.aceitar_convite(t text) returns uuid
+language plpgsql security definer set search_path = public as $$
+declare c membros%rowtype; atual text;
+begin
+  if auth.uid() is null then raise exception 'login necessário'; end if;
+  select * into c from membros where token = t and status = 'pendente';
+  if c.agenda_id is null then raise exception 'Convite inválido ou já usado.'; end if;
+  select papel into atual from membros where agenda_id = c.agenda_id and user_id = auth.uid();
+  if atual in ('dono','equipe') then
+    delete from membros where agenda_id = c.agenda_id and token = t;
+    return c.agenda_id;
+  end if;
+  delete from membros where agenda_id = c.agenda_id and (user_id = auth.uid() or email = public.meu_email());
+  update membros set status = 'ativo', user_id = auth.uid(), email = public.meu_email(), token = null
+    where agenda_id = c.agenda_id and token = t;
+  return c.agenda_id;
+end $$;
 
 create or replace function public.entrar_agenda(c text) returns uuid
 language plpgsql security definer set search_path = public as $$
@@ -130,7 +156,8 @@ begin
   if a is null then return null; end if;
   insert into membros (agenda_id, email, user_id, papel, status)
   values (a, public.meu_email(), auth.uid(), 'cliente', 'ativo')
-  on conflict (agenda_id, email) do update set status = 'ativo', user_id = auth.uid();
+  on conflict (agenda_id, email) do update set status = 'ativo', user_id = auth.uid()
+    where membros.user_id = auth.uid();
   return a;
 end $$;
 
@@ -156,7 +183,7 @@ create policy perfis_editar on public.perfis for update to authenticated
 
 drop policy if exists agendas_ver on public.agendas;
 create policy agendas_ver on public.agendas for select to authenticated
-  using (public.papel_em(id) is not null or public.convidado(id));
+  using (public.papel_em(id) is not null);
 drop policy if exists agendas_criar on public.agendas;
 create policy agendas_criar on public.agendas for insert to authenticated
   with check (criado_por = auth.uid()
@@ -170,10 +197,11 @@ create policy agendas_excluir on public.agendas for delete to authenticated
 
 drop policy if exists membros_ver on public.membros;
 create policy membros_ver on public.membros for select to authenticated
-  using (user_id = auth.uid() or email = public.meu_email() or public.e_equipe(agenda_id));
+  using (user_id = auth.uid() or public.e_equipe(agenda_id));
 drop policy if exists membros_convidar on public.membros;
 create policy membros_convidar on public.membros for insert to authenticated
-  with check (public.papel_em(agenda_id) = 'dono' and papel in ('dono','equipe') and status = 'pendente' and user_id is null);
+  with check (public.papel_em(agenda_id) = 'dono' and papel in ('dono','equipe') and status = 'pendente' and user_id is null
+    and length(token) >= 32 and email = 'convite:' || token);
 drop policy if exists membros_remover on public.membros;
 create policy membros_remover on public.membros for delete to authenticated
   using (public.papel_em(agenda_id) = 'dono' and user_id is distinct from auth.uid());
@@ -198,7 +226,7 @@ revoke all on public.perfis, public.agendas, public.membros, public.horarios fro
 grant select on public.perfis to authenticated;
 grant update (nome, telefone, cidade) on public.perfis to authenticated;
 grant select, insert, update, delete on public.agendas, public.membros, public.horarios to authenticated;
-revoke execute on function public.aceitar_convite(uuid), public.recusar_convite(uuid),
+revoke execute on function public.aceitar_convite(text), public.ver_convite(text),
   public.entrar_agenda(text), public.ocupados(uuid, date, date) from public, anon;
-grant execute on function public.aceitar_convite(uuid), public.recusar_convite(uuid),
+grant execute on function public.aceitar_convite(text), public.ver_convite(text),
   public.entrar_agenda(text), public.ocupados(uuid, date, date) to authenticated;
