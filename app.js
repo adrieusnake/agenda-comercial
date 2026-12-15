@@ -16,9 +16,12 @@ const cpfOk=v=>{const d=v.replace(/\D/g,'');if(d.length!==11||/^(\d)\1+$/.test(d
   for(const n of [9,10]){let s=0;for(let i=0;i<n;i++)s+=+d[i]*(n+1-i);if(((s*10)%11)%10!==+d[n])return false}return true};
 const cpfFmt=v=>v.replace(/\D/g,'').slice(0,11).replace(/(\d{3})(\d)/,'$1.$2').replace(/(\d{3})(\d)/,'$1.$2').replace(/(\d{3})(\d{1,2})$/,'$1-$2');
 const telFmt=v=>{const d=v.replace(/\D/g,'').slice(0,11);return d.length<3?d:d.length<8?`(${d.slice(0,2)}) ${d.slice(2)}`:`(${d.slice(0,2)}) ${d.slice(2,d.length-4)}-${d.slice(-4)}`};
+// WhatsApp sem custo: links wa.me abrem o WhatsApp com a mensagem pronta; a pessoa só toca em Enviar.
+const waNum=v=>{let d=String(v||'').replace(/\D/g,'');if(d.length===10||d.length===11)d='55'+d;return d.length>=12&&d.length<=13?d:''};
+const waLink=(num,txt)=>'https://wa.me/'+(num||'')+'?text='+encodeURIComponent(txt);
 const toMin=h=>{const[a,b]=h.split(':').map(Number);return a*60+b};
 const slots=a=>{const r=[];for(let m=toMin(a.inicio);m+a.dur<=toMin(a.fim);m+=a.dur)r.push(pad(Math.floor(m/60))+':'+pad(m%60));return r};
-const ERR={'Invalid login credentials':'E-mail ou senha incorretos.','Email not confirmed':'Confirme seu e-mail antes de entrar. Veja a mensagem que enviamos.',
+const ERR={'Invalid login credentials':'E-mail ou senha incorretos.','Email not confirmed':'Confirme seu e-mail antes de entrar. Veja a mensagem que enviamos.','email rate limit exceeded':'Muitos e-mails enviados na última hora. Tente de novo mais tarde.',
   'User already registered':'Já existe um cadastro com esse e-mail. Use “Entrar”.','Database error saving new user':'Não foi possível criar o cadastro. Esse CPF pode já estar cadastrado.'};
 const msg=e=>{const m=(e&&(e.message||e.error_description))||String(e);if(/duplicate key.*horarios/.test(m))return 'Esse horário acabou de ser ocupado.';if(/duplicate key.*membros/.test(m))return 'Essa pessoa já está na agenda.';return ERR[m]||m};
 
@@ -31,9 +34,12 @@ const q=async p=>{const{data,error}=await p;if(error)throw error;return data};
 let me=null,ags=[],mem=[],perfis={},hs=[],ocup=[],meus=[],clientes=[];
 const st={view:'home',ag:null,tab:'horarios',dia:ymd(new Date()),modo:'entrar',tipo:'cliente',aviso:null};
 const meuPapel=aid=>{const m=mem.find(m=>m.agenda_id===aid&&m.user_id===me.id&&m.status==='ativo');return m?m.papel:null};
-const convites=()=>mem.filter(m=>m.email===me.email&&m.status==='pendente');
+const linkConvite=t=>location.href.split('#')[0]+'#convite-'+t;
 const linkAg=a=>location.href.split('#')[0]+'#agenda-'+a.codigo;
-const lerHash=()=>{const m=location.hash.match(/^#agenda-([A-Z0-9]{6})$/i);if(m){ls.set('agc.codigo',m[1].toUpperCase());st.modo='cadastro';st.tipo='cliente';try{history.replaceState(null,'',location.href.split('#')[0])}catch(e){}}};
+const lerHash=()=>{const m=location.hash.match(/^#agenda-([A-Z0-9]{6})$/i),c=location.hash.match(/^#convite-([a-f0-9]{32,64})$/i);
+  if(m){ls.set('agc.codigo',m[1].toUpperCase());st.modo='cadastro';st.tipo='cliente'}
+  if(c){ls.set('agc.convite',c[1].toLowerCase());st.modo='cadastro';st.tipo='empresa'}
+  if(m||c)try{history.replaceState(null,'',location.href.split('#')[0])}catch(e){}};
 const ocupado=async(fn,btn)=>{if(btn)btn.disabled=true;try{await fn()}catch(e){toast(msg(e))}finally{if(btn&&btn.isConnected)btn.disabled=false}};
 
 async function carregar(){
@@ -43,6 +49,8 @@ async function carregar(){
   const cod=ls.get('agc.codigo');
   if(cod){ls.del('agc.codigo');const id=await q(sb.rpc('entrar_agenda',{c:cod})).catch(e=>{toast(msg(e));return null});
     if(id){st.view='agenda';st.ag=id;st.tab='horarios'}else toast('Código de agenda não encontrado')}
+  const tk=ls.get('agc.convite');st.convite=null;
+  if(tk){const r=await q(sb.rpc('ver_convite',{t:tk})).catch(()=>[]);if(r&&r[0])st.convite={token:tk,...r[0]};else{ls.del('agc.convite');toast('Convite inválido ou já usado')}}
   await recarregar();
 }
 async function recarregar(){
@@ -80,7 +88,7 @@ function renderAviso(){const v=st.aviso;
 
 function renderLogin(){
   const cad=st.modo==='cadastro',cli=st.tipo==='cliente',cod=ls.get('agc.codigo');
-  app.innerHTML=`<div class="hero"><div><h1>Agenda Comercial</h1><p style="margin-top:12px">${cod?'Você recebeu o link de uma agenda. Faça o cadastro rápido ou entre para marcar seu horário.':'Um caderno de horários para cada serviço ou empresa. Só quem foi convidado vê cada agenda.'}</p></div>
+  app.innerHTML=`<div class="hero"><div><h1>Agenda Comercial</h1><p style="margin-top:12px">${ls.get('agc.convite')?'Você recebeu um convite para a equipe de uma agenda. Faça o cadastro ou entre para aceitar.':cod?'Você recebeu o link de uma agenda. Faça o cadastro rápido ou entre para marcar seu horário.':'Um caderno de horários para cada serviço ou empresa. Só quem foi convidado vê cada agenda.'}</p></div>
   <svg viewBox="0 0 420 260" aria-hidden="true"><rect x="40" y="34" width="340" height="210" rx="22" fill="#0a1430"/><rect x="28" y="22" width="340" height="210" rx="22" fill="#fff"/><path d="M28 70V44a22 22 0 0 1 22-22h296a22 22 0 0 1 22 22v26z" fill="#ff6b4a"/><g fill="#14213d" font-family="Sora,sans-serif" font-size="16" font-weight="700"><text x="50" y="108">09:00</text><text x="50" y="152">09:30</text><text x="50" y="196">10:00</text></g><rect x="120" y="88" width="226" height="30" rx="8" fill="#fff1ed"/><rect x="120" y="88" width="6" height="30" fill="#ff6b4a"/><rect x="120" y="132" width="226" height="30" rx="8" fill="none" stroke="#c9d0e0" stroke-dasharray="5 5"/><rect x="120" y="176" width="226" height="30" rx="8" fill="#e7eefc"/><rect x="120" y="176" width="6" height="30" fill="#2f6fed"/><rect x="96" y="6" width="16" height="36" rx="8" fill="#14213d"/><rect x="284" y="6" width="16" height="36" rx="8" fill="#14213d"/></svg></div>
   <div class="wrap"><div class="tabs" role="tablist"><button role="tab" aria-selected="${!cad}" data-m="entrar">Entrar</button><button role="tab" aria-selected="${cad}" data-m="cadastro">Criar cadastro</button></div>
   <form class="card" id="lf" novalidate>
@@ -127,10 +135,10 @@ function top(title,back){return `<div class="top">${back?'<button id="back" aria
 function bindTop(){const b=document.getElementById('back');if(b)b.onclick=()=>{st.view='home';render()};document.getElementById('sair').onclick=()=>ocupado(async()=>{await sb.auth.signOut();me=null;st.view='home';render()})}
 
 function renderHome(){
-  const minhas=ags.filter(a=>meuPapel(a.id)),cv=convites();
+  const minhas=ags.filter(a=>meuPapel(a.id)),cv=st.convite;
   app.innerHTML=top('Agenda Comercial')+`<div class="wrap">
   <div class="row" style="margin-bottom:16px"><div class="grow"><h1>Suas agendas</h1><p class="mut" style="margin:6px 0 0">Conectado como ${esc(me.nome)} · ${esc(me.email)}</p></div>${me.tipo==='empresa'?'<button class="pri" id="nova">+ Nova agenda</button>':''}</div>
-  ${cv.map(m=>{const a=ags.find(x=>x.id===m.agenda_id);return a?`<div class="card inv"><h3>Convite para “${esc(a.nome)}”</h3><p class="mut">Você foi convidado como ${esc(m.papel)}.</p><div class="row"><button class="pri" data-ac="${esc(a.id)}">Aceitar</button><button data-rc="${esc(a.id)}">Recusar</button></div></div>`:''}).join('')}
+  ${cv?`<div class="card inv"><h3>Convite para “${esc(cv.nome)}”</h3><p class="mut">Você foi convidado como ${esc(cv.papel)} (${esc(cv.servico)}).</p><div class="row"><button class="pri" id="cvac">Aceitar</button><button id="cvrc">Agora não</button></div></div>`:''}
   ${minhas.length?minhas.map(a=>`<button class="card ag" data-ag="${esc(a.id)}"><span class="dot" style="background:${esc(a.cor)}"></span><span class="grow"><h3>${esc(a.nome)}</h3><span class="mut">${esc(a.servico)}</span></span><span class="pill">${esc(meuPapel(a.id))}</span></button>`).join('')
   :`<div class="card empty"><h3>Nenhuma agenda ainda</h3><p>${me.tipo==='empresa'?'Crie a primeira agenda do seu serviço.':'Use o link ou o código que a empresa enviou para entrar na agenda.'}</p></div>`}
   <form class="card row" id="kf"><div class="grow"><label for="kc" style="margin-top:0">Recebeu um código de agenda?</label><input id="kc" placeholder="Ex.: A1B2C3" style="text-transform:uppercase"></div><button style="align-self:end">Entrar na agenda</button></form>
@@ -139,8 +147,8 @@ function renderHome(){
   <details class="card"><summary><b>Como instalar no smartphone</b></summary><p class="mut">Android (Chrome): menu ⋮ → “Instalar app”. iPhone (Safari): botão Compartilhar → “Adicionar à Tela de Início”.</p></details></div>`;
   bindTop();
   app.querySelectorAll('[data-ag]').forEach(b=>b.onclick=()=>ocupado(()=>{st.dia=ymd(new Date());return abrirAgenda(b.dataset.ag)},b));
-  app.querySelectorAll('[data-ac]').forEach(b=>b.onclick=()=>ocupado(async()=>{await q(sb.rpc('aceitar_convite',{a:b.dataset.ac}));toast('Convite aceito');await recarregar()},b));
-  app.querySelectorAll('[data-rc]').forEach(b=>b.onclick=()=>ocupado(async()=>{await q(sb.rpc('recusar_convite',{a:b.dataset.rc}));toast('Convite recusado');await recarregar()},b));
+  const cvac=document.getElementById('cvac');if(cvac){cvac.onclick=()=>ocupado(async()=>{const id=await q(sb.rpc('aceitar_convite',{t:cv.token}));ls.del('agc.convite');st.convite=null;toast('Convite aceito');await recarregar();await abrirAgenda(id)},cvac);
+    document.getElementById('cvrc').onclick=()=>{ls.del('agc.convite');st.convite=null;render()}}
   const nv=document.getElementById('nova');if(nv)nv.onclick=()=>formAgenda();
   const kf=document.getElementById('kf');kf.onsubmit=e=>{e.preventDefault();ocupado(async()=>{const v=document.getElementById('kc').value.trim().toUpperCase();if(!v)return;
     const id=await q(sb.rpc('entrar_agenda',{c:v}));if(!id)return toast('Código de agenda não encontrado');await recarregar();await abrirAgenda(id);toast('Você entrou na agenda')},kf.querySelector('button'))};
@@ -167,12 +175,12 @@ function renderAgenda(a){
   }else if(st.tab==='clientes'){
     const n=clientes.length;
     body=`<div class="card"><h3>Link para clientes</h3><p class="mut">Envie este link ou o código <b>${esc(a.codigo)}</b>. Quem abrir faz o cadastro rápido e já pode marcar horário.</p><div class="row"><input id="lk" readonly value="${esc(linkAg(a))}" class="grow" style="width:auto"><button id="cp">Copiar link</button></div></div>
-    <div class="card"><h3>${n} cliente${n===1?'':'s'} cadastrado${n===1?'':'s'}</h3>${n?`<table style="width:100%;border-collapse:collapse;margin-top:8px" class="stack"><thead><tr style="text-align:left"><th>Nome</th><th>Telefone</th><th>Cidade</th><th>CPF</th><th>E-mail</th></tr></thead><tbody>${clientes.map(u=>`<tr style="border-top:1px solid var(--line)"><td data-l="Nome"><b>${esc(u.nome)}</b></td><td data-l="Telefone" style="white-space:nowrap">${esc(u.telefone)}</td><td data-l="Cidade">${esc(u.cidade)}</td><td data-l="CPF" style="white-space:nowrap">${esc(u.cpf)}</td><td data-l="E-mail">${esc(u.email)}</td></tr>`).join('')}</tbody></table>`:'<div class="empty">Nenhum cliente ainda. Compartilhe o link acima.</div>'}</div>
+    <div class="card"><h3>${n} cliente${n===1?'':'s'} cadastrado${n===1?'':'s'}</h3>${n?`<table style="width:100%;border-collapse:collapse;margin-top:8px" class="stack"><thead><tr style="text-align:left"><th>Nome</th><th>Telefone</th><th>Cidade</th><th>CPF</th><th>E-mail</th></tr></thead><tbody>${clientes.map(u=>`<tr style="border-top:1px solid var(--line)"><td data-l="Nome"><b>${esc(u.nome)}</b></td><td data-l="Telefone" style="white-space:nowrap">${waNum(u.telefone)?`<a href="${esc(waLink(waNum(u.telefone),'Olá, '+u.nome.split(' ')[0]+'! Aqui é da '+a.nome+'.'))}" target="_blank" rel="noopener" title="Conversar no WhatsApp">${esc(u.telefone)} 💬</a>`:esc(u.telefone)}</td><td data-l="Cidade">${esc(u.cidade)}</td><td data-l="CPF" style="white-space:nowrap">${esc(u.cpf)}</td><td data-l="E-mail">${esc(u.email)}</td></tr>`).join('')}</tbody></table>`:'<div class="empty">Nenhum cliente ainda. Compartilhe o link acima.</div>'}</div>
     <p class="note">CPF e cidade ficam visíveis só para a equipe desta agenda, para emissão da nota de serviço.</p>`;
   }else if(st.tab==='membros'){
     const ms=mem.filter(m=>m.agenda_id===a.id&&m.papel!=='cliente');
-    body=`<div class="card">${ms.map(m=>{const u=m.user_id&&perfis[m.user_id];return `<div class="row" style="padding:10px 0;border-bottom:1px solid var(--line)"><div class="grow"><b>${esc(u?u.nome:m.email)}</b><div class="mut">${esc(m.email)}</div></div><span class="pill">${esc(m.papel)}</span>${m.status==='pendente'?'<span class="pill">convite pendente</span>':''}${dono&&m.user_id!==me.id?`<button class="ghost" data-rm="${esc(m.email)}">Remover</button>`:''}</div>`}).join('')}</div>
-    ${dono?`<form class="card" id="cf"><h3>Convidar para a equipe</h3><label for="ce">E-mail</label><input id="ce" type="email" required placeholder="pessoa@empresa.com"><label for="cpap">Papel</label><select id="cpap"><option value="equipe">Equipe: vê e marca horários</option><option value="dono">Dono: também convida e ajusta</option></select><div class="acts"><button class="pri">Criar convite</button></div><p class="note">O convite aparece quando a pessoa entrar com esse e-mail. Avise-a por WhatsApp ou e-mail; o app ainda não envia mensagens.</p></form>`:'<p class="note">Só os donos da agenda podem convidar ou remover membros.</p>'}`;
+    body=`<div class="card">${ms.map(m=>{const u=m.user_id&&perfis[m.user_id];return `<div class="row" style="padding:10px 0;border-bottom:1px solid var(--line);flex-wrap:wrap"><div class="grow"><b>${esc(u?u.nome:(m.para||'Convite'))}</b><div class="mut">${m.status==='pendente'?'Ainda não abriu o link do convite':esc(m.email)}</div></div><span class="pill">${esc(m.papel)}</span>${m.status==='pendente'&&m.token?`<span class="pill">convite pendente</span><a class="btn" href="${esc(waLink('','Você foi convidado para a equipe da agenda '+a.nome+'. Abra o link para entrar: '+linkConvite(m.token)))}" target="_blank" rel="noopener">WhatsApp</a><button type="button" data-cpc="${esc(m.token)}">Copiar link</button>`:''}${dono&&m.user_id!==me.id?`<button class="ghost" data-rm="${esc(m.email)}" data-nm="${esc(u?u.nome:(m.para||'este convite'))}">Remover</button>`:''}</div>`}).join('')}</div>
+    ${dono?`<form class="card" id="cf"><h3>Convidar para a equipe</h3><label for="ce">Nome de quem você vai convidar</label><input id="ce" required placeholder="Ex.: Maria (recepção)"><label for="cpap">Papel</label><select id="cpap"><option value="equipe">Equipe: vê e marca horários</option><option value="dono">Dono: também convida e ajusta</option></select><div class="acts"><button class="pri">Criar convite</button></div><p class="note">O app gera um link de convite. Envie pelo WhatsApp (ou copie o link). Quem abrir o link e entrar na conta passa a fazer parte da equipe. O link vale uma vez.</p></form>`:'<p class="note">Só os donos da agenda podem convidar ou remover membros.</p>'}`;
   }else{
     body=`<form class="card" id="af">${campos(a)}<div class="acts"><button type="button" id="del" class="ghost">Excluir agenda</button><button class="pri">Salvar</button></div></form>`;
   }
@@ -187,9 +195,11 @@ function renderAgenda(a){
   app.querySelectorAll('[data-novo]').forEach(b=>b.onclick=()=>formHorario(a,{hora:b.dataset.novo}));
   app.querySelectorAll('[data-h]').forEach(b=>b.onclick=()=>formHorario(a,hs.find(h=>h.id===b.dataset.h)));
   const cpb=document.getElementById('cp');if(cpb)cpb.onclick=async()=>{try{await navigator.clipboard.writeText(linkAg(a));toast('Link copiado')}catch(e){document.getElementById('lk').select();toast('Selecione e copie o link')}};
-  app.querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>confirmar('Remover '+b.dataset.rm+' desta agenda?',async()=>{await q(sb.from('membros').delete().eq('agenda_id',a.id).eq('email',b.dataset.rm));await recarregar()}));
-  const cf=document.getElementById('cf');if(cf)cf.onsubmit=e=>{e.preventDefault();ocupado(async()=>{const em=document.getElementById('ce').value.trim().toLowerCase();if(!em)return;
-    await q(sb.from('membros').insert({agenda_id:a.id,email:em,papel:document.getElementById('cpap').value,status:'pendente'}));toast('Convite criado para '+em);await recarregar()},cf.querySelector('.pri'))};
+  app.querySelectorAll('[data-cpc]').forEach(b=>b.onclick=async()=>{try{await navigator.clipboard.writeText(linkConvite(b.dataset.cpc));toast('Link do convite copiado')}catch(e){prompt('Copie o link do convite:',linkConvite(b.dataset.cpc))}});
+  app.querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>confirmar('Remover '+b.dataset.nm+' desta agenda?',async()=>{await q(sb.from('membros').delete().eq('agenda_id',a.id).eq('email',b.dataset.rm));await recarregar()}));
+  const cf=document.getElementById('cf');if(cf)cf.onsubmit=e=>{e.preventDefault();ocupado(async()=>{const para=document.getElementById('ce').value.trim();if(!para)return toast('Informe o nome de quem você vai convidar');
+    const t=[...crypto.getRandomValues(new Uint8Array(20))].map(x=>x.toString(16).padStart(2,'0')).join('');
+    await q(sb.from('membros').insert({agenda_id:a.id,email:'convite:'+t,token:t,para,papel:document.getElementById('cpap').value,status:'pendente'}));toast('Convite criado. Envie o link pelo WhatsApp.');await recarregar()},cf.querySelector('.pri'))};
   const af=document.getElementById('af');if(af){af.onsubmit=e=>{e.preventDefault();ocupado(async()=>{const v=lerCampos();if(!v.nome)return toast('Dê um nome à agenda');await q(sb.from('agendas').update(v).eq('id',a.id));toast('Agenda salva');await recarregar()},af.querySelector('.pri'))};
     document.getElementById('del').onclick=()=>confirmar('Excluir “'+a.nome+'” e todos os horários? Isso não pode ser desfeito.',async()=>{await q(sb.from('agendas').delete().eq('id',a.id));st.view='home';toast('Agenda excluída');await recarregar()})}
 }
@@ -220,6 +230,8 @@ function formHorario(a,h){const novo=!h.id,cli=meuPapel(a.id)==='cliente';
   <label for="hc">Cliente</label><input id="hc" required value="${esc(h.cliente)}" placeholder="Nome do cliente" ${cli?'readonly':''}>
   <label for="ht">Contato</label><input id="ht" value="${esc(h.contato)}" placeholder="Telefone ou e-mail">
   <label for="ho">Observação</label><textarea id="ho" rows="2" placeholder="${esc(a.servico)}">${esc(h.obs)}</textarea>
+  ${!novo&&!cli&&waNum(h.contato)?(()=>{const d=parseD(h.data),quando=`${DOW[d.getDay()]}, ${d.getDate()} de ${MES[d.getMonth()]} às ${h.hora}`,n=String(h.cliente).split(' ')[0];
+    return `<div class="row" style="margin-top:12px;flex-wrap:wrap"><a class="btn" target="_blank" rel="noopener" href="${esc(waLink(waNum(h.contato),`Olá, ${n}! Confirmando seu horário na ${a.nome}: ${quando}. Responda SIM para confirmar.`))}">💬 Confirmar pelo WhatsApp</a><a class="btn" target="_blank" rel="noopener" href="${esc(waLink(waNum(h.contato),`Olá, ${n}! Lembrete: seu horário na ${a.nome} é ${quando}. Até lá!`))}">💬 Lembrete</a></div>`})():''}
   <div class="acts">${novo?'':'<button type="button" class="ghost" id="hx">Cancelar horário</button>'}<button type="button" data-x>Fechar</button><button class="pri">${novo?'Marcar':'Salvar'}</button></div>`,async()=>{
     const v={cliente:document.getElementById('hc').value.trim(),contato:document.getElementById('ht').value.trim(),obs:document.getElementById('ho').value.trim()};
     if(!v.cliente){toast('Informe o nome do cliente');return false}
